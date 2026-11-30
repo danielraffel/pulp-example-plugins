@@ -98,7 +98,7 @@ notes 1, 2, and 5.
 ## Back up and restore an original microKORG
 
 Use the original 2002 microKORG over a wired macOS CoreMIDI input and output.
-Find the two IDs with `pulp midi ports --json`, enable SysEx on the device,
+Find the two IDs with `pulp-sysex-inspect --list-midi-ports`, enable SysEx on the device,
 and use its global MIDI channel. These commands expect a dedicated connection
 with other SysEx traffic stopped.
 

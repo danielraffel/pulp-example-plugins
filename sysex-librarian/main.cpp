@@ -170,6 +170,33 @@ bool finish_report() {
     return false;
 }
 
+int list_midi_ports() {
+    auto system = pulp::midi::create_midi_system();
+    if (!system) {
+        std::cerr << "no MIDI system on this platform\n";
+        return 1;
+    }
+    const auto inputs = system->enumerate_inputs();
+    const auto outputs = system->enumerate_outputs();
+    const auto print = [](std::string_view direction, const auto& ports) {
+        const auto control = [](unsigned char c) { return c < 0x20 || c == 0x7F; };
+        for (const auto& port : ports) {
+            if (port.id.empty() || std::ranges::any_of(port.id, control))
+                continue;
+            auto name = port.name;
+            for (auto& c : name)
+                if (control(c))
+                    c = ' ';
+            std::cout << direction << '\t' << port.id << '\t'
+                      << (port.online ? "online" : "offline") << '\t' << name << '\n';
+        }
+    };
+    std::cout << "direction\tid\tstatus\tname\n";
+    print("input", inputs);
+    print("output", outputs);
+    return finish_report() ? 0 : 1;
+}
+
 int inspect(const char* path) {
     std::vector<std::uint8_t> bytes;
     const auto dump = load_dump(path, {}, bytes);
@@ -811,7 +838,7 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
         if (command == "--extract" || command == "--capture" || command == "--capture-batch" ||
             command == "--archive-import" || command == "--archive-list" ||
-            command == "--microkorg-verify" || device) {
+            command == "--microkorg-verify" || command == "--list-midi-ports" || device) {
             // Diagnostics and failed writes must return through normal cleanup.
             if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR)
                 return 1;
@@ -824,6 +851,8 @@ int main(int argc, char** argv) {
         }
 #endif
         const bool batch = command == "--capture-batch";
+        if (argc == 2 && command == "--list-midi-ports")
+            return list_midi_ports();
         if (argc == 2 && command != "--compare" && command != "--extract" &&
             command != "--capture" && !batch && command != "--archive-list" &&
             command != "--archive-import" && command != "--microkorg-verify" && !device)
@@ -902,6 +931,7 @@ int main(int argc, char** argv) {
                  "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n"
                  "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
                  "       pulp-sysex-inspect --archive-list <directory>\n"
+                 "       pulp-sysex-inspect --list-midi-ports\n"
                  "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n"
                  "       pulp-sysex-inspect --microkorg-backup <edit|bank> <input-id> <output-id> <channel> <dump.syx> [timeout-ms]\n"
                  "       pulp-sysex-inspect --microkorg-restore <edit|bank> <input-id> <output-id> <channel> <dump.syx> <confirmation> [timeout-ms]\n";

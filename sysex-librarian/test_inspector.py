@@ -19,6 +19,7 @@ USAGE = (
     "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n"
     "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
     "       pulp-sysex-inspect --archive-list <directory>\n"
+    "       pulp-sysex-inspect --list-midi-ports\n"
     "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n"
     "       pulp-sysex-inspect --microkorg-backup <edit|bank> <input-id> <output-id> <channel> <dump.syx> [timeout-ms]\n"
     "       pulp-sysex-inspect --microkorg-restore <edit|bank> <input-id> <output-id> <channel> <dump.syx> <confirmation> [timeout-ms]\n"
@@ -603,6 +604,13 @@ def check_microkorg(binary, directory):
 
 
 def check_microkorg_transfer(binary, directory):
+    ports = run(binary, "--list-midi-ports")
+    assert ports.returncode == 0 and not ports.stderr
+    rows = ports.stdout.splitlines()
+    assert rows[0] == "direction\tid\tstatus\tname"
+    assert "input\tmk-input\tonline\t" in rows
+    assert "input\toffline\toffline\t" in rows
+    assert "output\tmk-good\tonline\t" in rows
     queued = "restore queued by MIDI backend; waiting for device acknowledgement\n"
     acknowledged = "microKORG acknowledged the load; requesting readback\n"
     dump = directory / "backup.syx"

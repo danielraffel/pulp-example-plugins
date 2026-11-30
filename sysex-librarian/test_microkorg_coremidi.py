@@ -21,6 +21,9 @@ def test_transfer(binary, fixture, directory):
             if not select.select([peer.stdout], [], [], 5)[0]:
                 raise AssertionError("virtual CoreMIDI peer did not publish its endpoint IDs")
             source, destination = peer.stdout.readline().split()
+            ports = invoke(binary, "--list-midi-ports").stdout.splitlines()
+            assert any(row.startswith(f"input\t{source}\tonline\t") for row in ports), ports
+            assert any(row.startswith(f"output\t{destination}\tonline\t") for row in ports), ports
             for kind, function, payload_size, confirm in (
                 ("edit", 0x40, 291, "--confirm-edit-buffer"),
                 ("bank", 0x4C, 37157, "--confirm-program-bank"),
