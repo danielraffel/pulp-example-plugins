@@ -131,6 +131,11 @@ class Session {
         reply.expected = expected;
         const auto deadline = Clock::now() + receiver_->transfer.timeout;
         receiver_->current.store(&reply, std::memory_order_release);
+        if (cancelled_.load(std::memory_order_relaxed)) {
+            seal(reply);
+            std::cerr << "microKORG transfer cancelled\n";
+            return std::nullopt;
+        }
         if (!output_->send_sysex(outbound)) {
             seal(reply);
             std::cerr << "MIDI backend refused SysEx send\n";

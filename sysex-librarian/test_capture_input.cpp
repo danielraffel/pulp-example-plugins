@@ -130,7 +130,12 @@ class FixtureOutput final : public MidiOutput {
         return open_ = true;
     }
     void close() override { open_ = false; }
-    bool is_open() const override { return open_; }
+    bool is_open() const override {
+        if (mode_ == "mk-cancel-before-submit" && calls_ == 1 &&
+            std::chrono::steady_clock::now() - last_ >= std::chrono::milliseconds(95))
+            std::raise(SIGINT);
+        return open_;
+    }
     void send(const MidiEvent&) override { std::abort(); }
 
     bool send_sysex(std::span<const std::uint8_t> frame) override {
@@ -169,6 +174,8 @@ class FixtureOutput final : public MidiOutput {
         }
         if (calls_ != 2 || (frame[4] != 0x40 && frame[4] != 0x4C) ||
             frame.size() != (frame[4] == 0x40 ? 297u : 37163u) || frame[4] != stored_[3])
+            std::abort();
+        if (mode_ == "mk-cancel-before-submit")
             std::abort();
         if (mode_ == "mk-cancel") {
             std::raise(SIGINT);
@@ -224,7 +231,8 @@ class FixtureSystem final : public MidiSystem {
     std::vector<MidiPortInfo> enumerate_outputs() override {
         std::vector<MidiPortInfo> ports;
         for (const auto* id : {"mk-good", "mk-refuse", "mk-disconnect", "mk-wrong-channel",
-                               "mk-different", "mk-cancel", "mk-write-ack", "mk-error",
+                               "mk-different", "mk-cancel", "mk-cancel-before-submit",
+                               "mk-write-ack", "mk-error",
                                "mk-malformed-ack", "duplicate", "duplicate", "0"}) {
             MidiPortInfo port;
             port.id = id;

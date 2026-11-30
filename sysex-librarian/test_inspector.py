@@ -629,6 +629,8 @@ def check_microkorg_transfer(binary, directory):
                0, output="microKORG verified by readback\n", error=queued + acknowledged)
         expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-good", 5, dump, "--yes", 1000),
                2, error="confirm the selected microKORG restore destination explicitly\n")
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-cancel-before-submit",
+                   5, dump, confirm, 1000), 1, error="microKORG transfer cancelled\n")
         dump.unlink()
 
     for output, error in (

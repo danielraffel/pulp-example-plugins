@@ -1,6 +1,7 @@
 """Exercise the installed SDK transport via native virtual CoreMIDI endpoints."""
 
 from pathlib import Path
+import os
 import select
 import subprocess
 import sys
@@ -52,5 +53,5 @@ def test_transfer(binary, fixture, directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("PULP_SYSEX_TEST_DIR") or None) as directory:
         test_transfer(sys.argv[1], sys.argv[2], Path(directory))
