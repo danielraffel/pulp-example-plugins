@@ -13,6 +13,9 @@ install(TARGETS pulp-sysex-inspect RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
+    add_executable(pulp-sysex-capture-gate-test test_capture_gate.cpp)
+    target_compile_features(pulp-sysex-capture-gate-test PRIVATE cxx_std_20)
+    add_test(NAME sysex-capture-overlap COMMAND pulp-sysex-capture-gate-test)
     set(capture_fixtures)
     if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
         foreach(framing IN ITEMS payload framed)
@@ -41,6 +44,11 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:pulp-sysex-inspect>" ${capture_fixtures})
     set_tests_properties(sysex-dump-inspector PROPERTIES LABELS "examples;installed-sdk;midi")
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_library(pulp-sysex-interrupt-staging SHARED test_interrupt_staging.cpp)
+        add_test(NAME sysex-interrupt-staging
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_inspector.py"
+                --interrupt-staging "$<TARGET_FILE:pulp-sysex-capture-payload-fixture>"
+                "$<TARGET_FILE:pulp-sysex-interrupt-staging>")
         add_executable(pulp-sysex-coremidi-peer test_microkorg_coremidi.cpp)
         target_compile_features(pulp-sysex-coremidi-peer PRIVATE cxx_std_20)
         target_compile_options(pulp-sysex-coremidi-peer PRIVATE -fblocks)

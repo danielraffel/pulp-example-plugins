@@ -3,6 +3,7 @@
 
 #include "microkorg.hpp"
 #include "microkorg_transfer.hpp"
+#include "capture_gate.hpp"
 
 #include <algorithm>
 #include <array>
@@ -379,8 +380,13 @@ const char* publication_error(int error) {
     return "could not publish the extracted frame without replacing the destination";
 }
 
+bool is_cancelled(const std::atomic<bool>* cancellation) {
+    return cancellation != nullptr && cancellation->load(std::memory_order_relaxed);
+}
+
 #if defined(__linux__)
-int write_anonymous_frame(int parent_fd, const char* name, std::span<const std::uint8_t> bytes) {
+int write_anonymous_frame(int parent_fd, const char* name, std::span<const std::uint8_t> bytes,
+                          const std::atomic<bool>* cancellation) {
     const FileDescriptor output(::openat(parent_fd, ".", O_TMPFILE | O_WRONLY | O_CLOEXEC, 0600));
     if (output.get() < 0) {
         std::cerr
@@ -420,6 +426,10 @@ int write_anonymous_frame(int parent_fd, const char* name, std::span<const std::
         std::cerr << "could not verify the extraction file through /proc/self/fd\n";
         return 1;
     }
+    if (is_cancelled(cancellation)) {
+        std::cerr << "capture cancelled\n";
+        return 1;
+    }
     if (::linkat(proc.get(), output_fd.c_str(), parent_fd, name, AT_SYMLINK_FOLLOW) != 0) {
         std::cerr << publication_error(errno) << '\n';
         return 1;
@@ -428,7 +438,8 @@ int write_anonymous_frame(int parent_fd, const char* name, std::span<const std::
 }
 #endif
 
-int write_frame(const fs::path& destination, std::span<const std::uint8_t> bytes) {
+int write_frame(const fs::path& destination, std::span<const std::uint8_t> bytes,
+                const std::atomic<bool>* cancellation = nullptr) {
     const auto parent = destination.has_parent_path() ? destination.parent_path() : fs::path(".");
     const auto name = destination.filename();
     if (name.empty() || name == "." || name == "..") {
@@ -464,7 +475,7 @@ int write_frame(const fs::path& destination, std::span<const std::uint8_t> bytes
 #endif
 
 #if defined(__linux__)
-    return write_anonymous_frame(parent_fd, name.c_str(), bytes);
+    return write_anonymous_frame(parent_fd, name.c_str(), bytes, cancellation);
 #else
     std::random_device random;
     const auto staged = ".pulp-sysex-" + std::to_string(random()) + "-" + std::to_string(random());
@@ -487,6 +498,8 @@ int write_frame(const fs::path& destination, std::span<const std::uint8_t> bytes
     const char* failure = nullptr;
     if (!written) {
         failure = "could not write the extracted frame";
+    } else if (is_cancelled(cancellation)) {
+        failure = "capture cancelled";
     } else if (::linkat(parent_fd, staged.c_str(), parent_fd, name.c_str(), 0) == 0) {
         published = true;
     } else {
@@ -507,7 +520,7 @@ int write_frame(const fs::path& destination, std::span<const std::uint8_t> bytes
 
 #else
 
-int write_frame(const fs::path&, std::span<const std::uint8_t>) {
+int write_frame(const fs::path&, std::span<const std::uint8_t>, const std::atomic<bool>* = nullptr) {
     std::cerr << "frame extraction requires a POSIX filesystem and is unavailable on Windows\n";
     return 1;
 }
@@ -614,37 +627,17 @@ void cancel_capture(int) {
 }
 
 struct CaptureState {
-    enum class Status { kWaiting, kCopying, kReady, kOverflow, kFileLimit, kMalformed, kLost, kClosed };
-    static_assert(std::atomic<Status>::is_always_lock_free);
+    using Status = librarian::CaptureGate::Status;
 
     explicit CaptureState(std::size_t expected)
         : expected_frames(expected),
           dump(expected == 1 ? kLimits.max_frame_bytes : kLimits.max_file_bytes) {}
 
     void receive(std::span<const std::uint8_t> bytes) {
-        auto expected = Status::kWaiting;
-        for (;;) {
-            if (status.compare_exchange_strong(expected, Status::kCopying,
-                                               std::memory_order_acquire,
-                                               std::memory_order_relaxed))
-                break;
-            if (expected != Status::kCopying)
-                return;
-            // Concurrent callbacks have no reliable ordering. Refuse the batch.
-            if (status.compare_exchange_strong(expected, Status::kLost,
-                                               std::memory_order_release,
-                                               std::memory_order_relaxed))
-                return;
-            if (expected != Status::kWaiting)
-                return;
-        }
-
+        if (!gate.begin())
+            return;
         delivered_at = CaptureClock::now();
-        const auto result = append(bytes);
-        expected = Status::kCopying;
-        // A sealed slot or detected loss must remain terminal.
-        status.compare_exchange_strong(expected, result, std::memory_order_release,
-                                       std::memory_order_relaxed);
+        gate.finish(append(bytes));
     }
 
     Status append(std::span<const std::uint8_t> bytes) {
@@ -666,7 +659,7 @@ struct CaptureState {
         return ++frames == expected_frames ? Status::kReady : Status::kWaiting;
     }
 
-    std::atomic<Status> status{Status::kWaiting};
+    librarian::CaptureGate gate;
     const std::size_t expected_frames;
     std::vector<std::uint8_t> dump;
     CaptureClock::time_point delivered_at;
@@ -712,7 +705,7 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
         [state](const std::vector<std::uint8_t>& bytes, double) { state->receive(bytes); });
     if (!input->open(port_id, {})) {
         // A failed open can still leave a backend-held callback.
-        state->status.exchange(CaptureState::Status::kClosed, std::memory_order_relaxed);
+        state->gate.seal();
         input->close();
         std::cerr << "could not open input port\n";
         return 1;
@@ -723,7 +716,7 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
     bool disconnected = false;
     while (true) {
         // The loop only observes readiness. The exchange below acquires the bytes.
-        const auto status = state->status.load(std::memory_order_relaxed);
+        const auto status = state->gate.status();
         if ((status != Status::kWaiting && status != Status::kCopying) ||
             capture_cancelled.load(std::memory_order_relaxed))
             break;
@@ -739,7 +732,7 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
 
     // Taking a ready slot synchronizes with its producer. A still-running copy
     // cannot publish after this exchange, and its bytes will never be read.
-    const auto result = state->status.exchange(Status::kClosed, std::memory_order_acquire);
+    const auto result = state->gate.seal();
     input->close();
     if (capture_cancelled.load(std::memory_order_relaxed)) {
         std::cerr << "capture cancelled\n";
@@ -770,7 +763,7 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
     }
     if (result != Status::kReady)
         return 1;
-    return write_frame(destination, std::span(state->dump).first(state->size));
+    return write_frame(destination, std::span(state->dump).first(state->size), &capture_cancelled);
 }
 
 #if defined(__APPLE__) || defined(PULP_SYSEX_TRANSFER_FIXTURE)
@@ -822,7 +815,7 @@ int transfer_microkorg(char** argv, bool restore, const char* timeout_text) {
         std::cerr << "microKORG transfer cancelled\n";
         return 1;
     }
-    return write_frame(argv[6], *bytes);
+    return write_frame(argv[6], *bytes, &capture_cancelled);
 }
 #endif
 

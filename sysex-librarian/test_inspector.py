@@ -668,7 +668,22 @@ def extraction_test_root():
     return extraction_root
 
 
+def check_interrupted_staging(binary, interposer):
+    environment = dict(os.environ, DYLD_INSERT_LIBRARIES=interposer)
+    with tempfile.TemporaryDirectory(dir=extraction_test_root()) as directory:
+        destination = Path(directory) / "cancelled.syx"
+        result = subprocess.run(
+            [binary, "--capture-batch", "selected", str(destination), "2", "1000"],
+            env=environment, capture_output=True, text=True, timeout=10,
+        )
+        expect(result, 1, error="capture cancelled\n")
+        assert not list(Path(directory).iterdir()), "cancelled publication left files behind"
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--interrupt-staging":
+        check_interrupted_staging(sys.argv[2], sys.argv[3])
+        sys.exit(0)
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as directory, \
             tempfile.TemporaryDirectory(dir=extraction_test_root()) as extract_directory:
