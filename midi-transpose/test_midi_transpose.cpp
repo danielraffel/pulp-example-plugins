@@ -66,7 +66,7 @@ TEST_CASE("MidiTranspose zero offset is identity (notes + CC + sysex)",
     REQUIRE(v::check_midi_events_equal(in, out).ok);
 }
 
-TEST_CASE("MidiTranspose drops notes that transpose out of range",
+TEST_CASE("MidiTranspose suppresses releases for dropped attacks",
           "[midi-transpose]") {
     format::HeadlessHost host(create_midi_transpose);
     host.prepare(48000.0, 64);
@@ -79,6 +79,16 @@ TEST_CASE("MidiTranspose drops notes that transpose out of range",
 
     REQUIRE(out.size() == 1);
     REQUIRE(out[0].note() == 84);
+
+    host.state().set_value(kSemitones, 0.0f);
+    midi::MidiBuffer releases;
+    releases.add(midi::MidiEvent::note_off(0, 120, 11));
+    releases.add(midi::MidiEvent::note_off(0, 60, 17));
+    const auto released = run(host, releases);
+    REQUIRE(released.size() == 1);
+    CHECK(released[0].is_note_off());
+    CHECK(released[0].note() == 84);
+    CHECK(released[0].velocity() == 17);
 }
 
 TEST_CASE("MidiTranspose passes CC and pitch bend through unchanged",

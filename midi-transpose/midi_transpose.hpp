@@ -77,7 +77,10 @@ public:
 
     void prepare(const format::PrepareContext&) override {}
     void release() override { transpose_.reset(); }
-    void on_panic(format::PanicMode) override { transpose_.reset(); }
+    void on_panic(format::PanicMode) override {
+        // The host emits panic releases from its outgoing-note tracker.
+        transpose_.reset();
+    }
 
     void process(audio::BufferView<float>& output,
                  const audio::BufferView<const float>& input,
