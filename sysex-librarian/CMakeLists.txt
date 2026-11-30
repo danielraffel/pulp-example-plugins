@@ -3,7 +3,7 @@ project(PulpSysexLibrarian LANGUAGES CXX)
 
 find_package(Pulp CONFIG REQUIRED COMPONENTS midi)
 
-add_executable(pulp-sysex-inspect main.cpp)
+add_executable(pulp-sysex-inspect main.cpp microkorg_transfer.cpp)
 target_compile_features(pulp-sysex-inspect PRIVATE cxx_std_20)
 target_link_libraries(pulp-sysex-inspect PRIVATE Pulp::midi)
 
@@ -16,9 +16,12 @@ if(BUILD_TESTING)
     set(capture_fixtures)
     if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
         foreach(framing IN ITEMS payload framed)
-            add_executable(pulp-sysex-capture-${framing}-fixture main.cpp test_capture_input.cpp)
+            add_executable(pulp-sysex-capture-${framing}-fixture
+                main.cpp microkorg_transfer.cpp test_capture_input.cpp)
             target_compile_features(pulp-sysex-capture-${framing}-fixture PRIVATE cxx_std_20)
             target_link_libraries(pulp-sysex-capture-${framing}-fixture PRIVATE Pulp::midi)
+            target_compile_definitions(pulp-sysex-capture-${framing}-fixture
+                PRIVATE PULP_SYSEX_TRANSFER_FIXTURE)
             if(framing STREQUAL "framed")
                 target_compile_definitions(pulp-sysex-capture-${framing}-fixture
                     PRIVATE PULP_SYSEX_FIXTURE_FRAMED)

@@ -95,6 +95,38 @@ See Korg's MIDI implementation for functions 0x40 and 0x4C and packing
 notes 1, 2, and 5.
 [Korg MIDI implementation](https://www.korg.com/us/support/download/manual/0/104/2700/)
 
+## Back up and restore an original microKORG
+
+Use the original 2002 microKORG over a wired macOS CoreMIDI input and output.
+Find the two IDs with `pulp midi ports --json`, enable SysEx on the device,
+and use its global MIDI channel. These commands expect a dedicated connection
+with other SysEx traffic stopped.
+
+```sh
+pulp-sysex-inspect --microkorg-backup edit "$input_id" "$output_id" 1 captures/edit.syx
+pulp-sysex-inspect --microkorg-backup bank "$input_id" "$output_id" 1 captures/bank.syx
+pulp-sysex-inspect --microkorg-restore edit "$input_id" "$output_id" 1 captures/edit.syx --confirm-edit-buffer
+pulp-sysex-inspect --microkorg-restore bank "$input_id" "$output_id" 1 captures/bank.syx --confirm-program-bank
+```
+
+Edit restore replaces the current edit buffer. Bank restore replaces all 128
+stored programs. Save a backup of the receiving device before bank restore.
+The source dump's channel is rewritten to the explicitly selected channel.
+Program-write, global-data, and all-data messages fall outside these commands.
+
+Restore first requests the selected dump type from the device to check the
+route. It then sends the validated dump, waits for a data-load acknowledgement,
+and requests the dump again. Backend queue admission, device acknowledgement,
+and byte-for-byte readback have separate results. Failed readback leaves the
+load unverified. The tool sends one command at a time with at least 100 ms
+between a response and the next command. The optional timeout is per
+exchange and defaults to 45 seconds to allow a full bank at MIDI wire speed.
+Ctrl-C stops further commands and aborts local publication. Data already
+queued to CoreMIDI may still reach the device.
+
+The automated fixtures cover both payload-only and wire-framed replies.
+Physical microKORG interoperability still needs qualification.
+
 ## Save one message from a MIDI input
 
 ```sh

@@ -20,6 +20,8 @@ USAGE = (
     "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
     "       pulp-sysex-inspect --archive-list <directory>\n"
     "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n"
+    "       pulp-sysex-inspect --microkorg-backup <edit|bank> <input-id> <output-id> <channel> <dump.syx> [timeout-ms]\n"
+    "       pulp-sysex-inspect --microkorg-restore <edit|bank> <input-id> <output-id> <channel> <dump.syx> <confirmation> [timeout-ms]\n"
 )
 PUBLISH_ERROR = "could not publish the extracted frame without replacing the destination\n"
 FILESYSTEM_ERROR = "extraction requires a supported local destination filesystem\n"
@@ -600,6 +602,56 @@ def check_microkorg(binary, directory):
            error="microKORG dump kind must be edit or bank\n")
 
 
+def check_microkorg_transfer(binary, directory):
+    queued = "restore queued by MIDI backend; waiting for device acknowledgement\n"
+    acknowledged = "microKORG acknowledged the load; requesting readback\n"
+    dump = directory / "backup.syx"
+    for kind, opcode, size, confirm in (
+        ("edit", 0x40, 291, "--confirm-edit-buffer"),
+        ("bank", 0x4C, 37157, "--confirm-program-bank"),
+    ):
+        expect(run(binary, "--microkorg-backup", kind, "mk-input", "mk-good", 5, dump, 1000), 0)
+        expected = bytes([0xF0, 0x42, 0x34, 0x58, opcode, 0, 0x11]) + bytes(size - 2) + bytes([0xF7])
+        assert dump.read_bytes() == expected
+        expect(run(binary, "--microkorg-backup", kind, "mk-input", "mk-good", 5, dump, 1000),
+               1, error=PUBLISH_ERROR)
+        assert dump.read_bytes() == expected
+        dump.write_bytes(expected[:2] + bytes([0x31]) + expected[3:6] + bytes([0x32]) + expected[7:])
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-good", 5, dump, confirm, 1000),
+               0, output="microKORG verified by readback\n", error=queued + acknowledged)
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-good", 5, dump, "--yes", 1000),
+               2, error="confirm the selected microKORG restore destination explicitly\n")
+        dump.unlink()
+
+    for output, error in (
+        ("mk-refuse", "MIDI backend refused SysEx send"),
+        ("mk-disconnect", "selected MIDI port disconnected"),
+        ("mk-wrong-channel", "timed out waiting for microKORG reply"),
+        ("duplicate", "select one online, unambiguous MIDI input and output"),
+        ("0", "select one online, unambiguous MIDI input and output"),
+    ):
+        expect(run(binary, "--microkorg-backup", "edit", "mk-input", output, 5, dump, 50),
+               1, error=error + "\n")
+        assert not dump.exists()
+
+    dump.write_bytes(bytes.fromhex("f0 42 30 58 40") + bytes(291) + bytes.fromhex("f7"))
+    for output, error in (
+        ("mk-cancel", queued + "microKORG transfer cancelled\n"),
+        ("mk-write-ack", queued + "timed out waiting for microKORG reply\n"),
+        ("mk-error", queued + "microKORG rejected the request or load\n"),
+        ("mk-malformed-ack", queued + "received malformed microKORG reply\n"),
+        ("mk-different", queued + acknowledged + "microKORG readback differs from the submitted dump\n"),
+    ):
+        expect(run(binary, "--microkorg-restore", "edit", "mk-input", output, 5, dump,
+                   "--confirm-edit-buffer", 1000 if output != "mk-write-ack" else 50),
+               1, error=error)
+    expect(run(binary, "--microkorg-restore", "bank", "mk-input", "mk-refuse", 5, dump,
+               "--confirm-program-bank", 1000),
+           1, error="restore input does not match the chosen microKORG dump format\n")
+    expect(run(binary, "--microkorg-backup", "edit", "mk-input", "mk-good", 17, dump, 1000),
+           2, error="microKORG MIDI channel must be 1..16\n")
+
+
 def extraction_test_root():
     extraction_root = os.environ.get("PULP_SYSEX_TEST_DIR") or None
     # Container temp directories may use overlayfs. Prefer tmpfs for extraction.
@@ -622,6 +674,7 @@ if __name__ == "__main__":
         for framing, fixture in zip(("payload", "framed"), sys.argv[2:]):
             with tempfile.TemporaryDirectory(dir=extract_path) as capture_directory:
                 check_capture(str(Path(fixture).resolve()), Path(capture_directory), framing)
+                check_microkorg_transfer(str(Path(fixture).resolve()), Path(capture_directory))
         if sys.platform == "linux":
             check_linux_filesystem(binary, path)
             strace = os.environ.get("PULP_SYSEX_TEST_STRACE")

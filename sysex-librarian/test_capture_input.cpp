@@ -19,9 +19,14 @@ std::vector<std::uint8_t> delivery(std::vector<std::uint8_t> payload) {
     return payload;
 }
 
+struct MicrokorgPeer {
+    MidiSysexCallback receive;
+};
+
 class FixtureInput final : public MidiInput {
   public:
-    explicit FixtureInput(MidiSysexCallback& late_callback) : late_callback_(late_callback) {}
+    FixtureInput(MidiSysexCallback& late_callback, MicrokorgPeer& peer)
+        : late_callback_(late_callback), peer_(peer) {}
 
     ~FixtureInput() override {
         if (callback_)
@@ -36,6 +41,10 @@ class FixtureInput final : public MidiInput {
         if (id == "open-failure")
             return false;
         open_ = id != "disconnected";
+        if (id == "mk-input") {
+            peer_.receive = callback_;
+            return true;
+        }
         if (id == "selected") {
             worker_ = std::thread([this] {
                 after_open_.acquire();
@@ -81,6 +90,7 @@ class FixtureInput final : public MidiInput {
 
     void close() override {
         open_ = false;
+        peer_.receive = {};
         if (worker_.joinable()) {
             allow_delivery();
             worker_.join();
@@ -103,11 +113,91 @@ class FixtureInput final : public MidiInput {
     }
 
     MidiSysexCallback& late_callback_;
+    MicrokorgPeer& peer_;
     MidiSysexCallback callback_;
     std::thread worker_;
     mutable std::binary_semaphore after_open_{0};
     mutable bool observed_open_ = false;
     bool open_ = false;
+};
+
+class FixtureOutput final : public MidiOutput {
+  public:
+    explicit FixtureOutput(MicrokorgPeer& peer) : peer_(peer) {}
+
+    bool open(const std::string& id) override {
+        mode_ = id;
+        return open_ = true;
+    }
+    void close() override { open_ = false; }
+    bool is_open() const override { return open_; }
+    void send(const MidiEvent&) override { std::abort(); }
+
+    bool send_sysex(std::span<const std::uint8_t> frame) override {
+        const auto now = std::chrono::steady_clock::now();
+        if (calls_++ != 0 && now - last_ < std::chrono::milliseconds(95))
+            std::abort();
+        last_ = now;
+        if (frame.size() < 6 || frame[0] != 0xF0 || frame[1] != 0x42 ||
+            frame[2] != 0x34 || frame[3] != 0x58 || frame.back() != 0xF7)
+            std::abort();
+
+        if (mode_ == "mk-refuse")
+            return false;
+        if (mode_ == "mk-disconnect") {
+            open_ = false;
+            return true;
+        }
+        if (frame[4] == 0x10 || frame[4] == 0x1C) {
+            if (frame.size() != 6)
+                std::abort();
+            if (mode_ == "mk-wrong-channel") {
+                peer_.receive(delivery({0x42, 0x35, 0x58, 0x24}), 0);
+                return true;
+            }
+            if (stored_.empty()) {
+                const bool bank = frame[4] == 0x1C;
+                stored_ = {0x42, 0x34, 0x58, static_cast<std::uint8_t>(bank ? 0x4C : 0x40)};
+                stored_.resize(4 + (bank ? 37157 : 291));
+                stored_[5] = 0x11;
+            }
+            auto reply = stored_;
+            if (mode_ == "mk-different" && calls_ == 3)
+                reply[5] ^= 1;
+            peer_.receive(delivery(std::move(reply)), 0);
+            return true;
+        }
+        if (calls_ != 2 || (frame[4] != 0x40 && frame[4] != 0x4C) ||
+            frame.size() != (frame[4] == 0x40 ? 297u : 37163u) || frame[4] != stored_[3])
+            std::abort();
+        if (mode_ == "mk-cancel") {
+            std::raise(SIGINT);
+            return true;
+        }
+        if (mode_ == "mk-write-ack") {
+            peer_.receive(delivery({0x42, 0x34, 0x58, 0x21}), 0);
+            return true;
+        }
+        if (mode_ == "mk-error") {
+            peer_.receive(delivery({0x42, 0x34, 0x58, 0x24}), 0);
+            return true;
+        }
+        if (mode_ == "mk-malformed-ack") {
+            peer_.receive(delivery({0x42, 0x34, 0x58, 0x23, 0x01}), 0);
+            return true;
+        }
+        stored_.assign(frame.begin() + 1, frame.end() - 1);
+        peer_.receive(delivery({0x42, 0x34, 0x58, 0x23}), 0);
+        return true;
+    }
+
+  private:
+    MicrokorgPeer& peer_;
+    bool open_ = false;
+    std::string mode_;
+    unsigned calls_ = 0;
+    std::chrono::steady_clock::time_point last_{};
+    std::vector<std::uint8_t> stored_;
 };
 
 class FixtureSystem final : public MidiSystem {
@@ -122,7 +212,7 @@ class FixtureSystem final : public MidiSystem {
         for (const auto* id : {"selected", "empty", "slow-open", "maximum", "overflow", "malformed",
                                "two-frames", "partial", "disconnected", "silent", "open-failure",
                                "offline", "0", "duplicate", "duplicate", "stale", "stale",
-                               "cancelled", "batch-disconnect", "file-overflow"}) {
+                               "cancelled", "batch-disconnect", "file-overflow", "mk-input"}) {
             MidiPortInfo port;
             port.id = id;
             port.online = port.id != "offline" && port.id != "stale";
@@ -132,17 +222,26 @@ class FixtureSystem final : public MidiSystem {
     }
 
     std::vector<MidiPortInfo> enumerate_outputs() override {
-        return {};
+        std::vector<MidiPortInfo> ports;
+        for (const auto* id : {"mk-good", "mk-refuse", "mk-disconnect", "mk-wrong-channel",
+                               "mk-different", "mk-cancel", "mk-write-ack", "mk-error",
+                               "mk-malformed-ack", "duplicate", "duplicate", "0"}) {
+            MidiPortInfo port;
+            port.id = id;
+            ports.push_back(std::move(port));
+        }
+        return ports;
     }
     std::unique_ptr<MidiInput> create_input() override {
-        return std::make_unique<FixtureInput>(late_callback_);
+        return std::make_unique<FixtureInput>(late_callback_, peer_);
     }
     std::unique_ptr<MidiOutput> create_output() override {
-        return {};
+        return std::make_unique<FixtureOutput>(peer_);
     }
 
   private:
     MidiSysexCallback late_callback_;
+    MicrokorgPeer peer_;
 };
 
 } // namespace

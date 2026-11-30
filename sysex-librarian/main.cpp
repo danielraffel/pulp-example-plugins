@@ -2,6 +2,7 @@
 #include <pulp/midi/sysex_dump.hpp>
 
 #include "microkorg.hpp"
+#include "microkorg_transfer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -745,6 +746,59 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
     return write_frame(destination, std::span(state->dump).first(state->size));
 }
 
+#if defined(__APPLE__) || defined(PULP_SYSEX_TRANSFER_FIXTURE)
+int transfer_microkorg(char** argv, bool restore, const char* timeout_text) {
+    namespace mk = librarian::microkorg;
+    const std::string_view kind(argv[2]);
+    const auto profile = mk::profile(kind);
+    if (!profile) {
+        std::cerr << "microKORG dump kind must be edit or bank\n";
+        return 2;
+    }
+    if (restore && std::string_view(argv[7]) !=
+                       (kind == "bank" ? "--confirm-program-bank" : "--confirm-edit-buffer")) {
+        std::cerr << "confirm the selected microKORG restore destination explicitly\n";
+        return 2;
+    }
+    const std::string_view channel_text(argv[5]);
+    unsigned channel = 0;
+    const auto channel_end = channel_text.data() + channel_text.size();
+    const auto parsed = std::from_chars(channel_text.data(), channel_end, channel);
+    if (parsed.ec != std::errc{} || parsed.ptr != channel_end || channel < 1 || channel > 16) {
+        std::cerr << "microKORG MIDI channel must be 1..16\n";
+        return 2;
+    }
+    long long timeout = 45000;
+    if (timeout_text != nullptr) {
+        const std::string_view text(timeout_text);
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, timeout);
+        if (result.ec != std::errc{} || result.ptr != end || timeout < 1 || timeout > 3600000) {
+            std::cerr << "transfer timeout must be 1..3600000 milliseconds\n";
+            return 2;
+        }
+    }
+    if (std::signal(SIGINT, cancel_capture) == SIG_ERR)
+        return 1;
+    const mk::Transfer selection{argv[3], argv[4], *profile, static_cast<std::uint8_t>(channel - 1),
+                                 std::chrono::milliseconds(timeout), kFramingBytes != 0};
+    if (restore) {
+        std::vector<std::uint8_t> bytes;
+        if (!load_dump(argv[6], {}, bytes))
+            return 1;
+        return mk::restore(selection, std::move(bytes), capture_cancelled);
+    }
+    const auto bytes = mk::backup(selection, capture_cancelled);
+    if (!bytes)
+        return 1;
+    if (capture_cancelled.load(std::memory_order_relaxed)) {
+        std::cerr << "microKORG transfer cancelled\n";
+        return 1;
+    }
+    return write_frame(argv[6], *bytes);
+}
+#endif
+
 #endif
 
 } // namespace
@@ -752,10 +806,12 @@ int capture(const char* port_id, const char* destination, std::size_t frames,
 int main(int argc, char** argv) {
     try {
         const auto command = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+        const bool restore = command == "--microkorg-restore";
+        const bool device = restore || command == "--microkorg-backup";
 #ifndef _WIN32
         if (command == "--extract" || command == "--capture" || command == "--capture-batch" ||
             command == "--archive-import" || command == "--archive-list" ||
-            command == "--microkorg-verify") {
+            command == "--microkorg-verify" || device) {
             // Diagnostics and failed writes must return through normal cleanup.
             if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR)
                 return 1;
@@ -770,7 +826,7 @@ int main(int argc, char** argv) {
         const bool batch = command == "--capture-batch";
         if (argc == 2 && command != "--compare" && command != "--extract" &&
             command != "--capture" && !batch && command != "--archive-list" &&
-            command != "--archive-import" && command != "--microkorg-verify")
+            command != "--archive-import" && command != "--microkorg-verify" && !device)
             return inspect(argv[1]);
         if (argc == 3 && command == "--archive-list")
             return archive_list(argv[2]);
@@ -778,6 +834,15 @@ int main(int argc, char** argv) {
             return archive_import(argv[2], argv[3], argv[4]);
         if (argc == 4 && command == "--microkorg-verify")
             return verify_microkorg(argv[2], argv[3]);
+        const int device_required = restore ? 8 : 7;
+        if (device && (argc == device_required || argc == device_required + 1)) {
+#if defined(__APPLE__) || defined(PULP_SYSEX_TRANSFER_FIXTURE)
+            return transfer_microkorg(argv, restore, argc == device_required ? nullptr : argv[device_required]);
+#else
+            std::cerr << "microKORG transfer requires a macOS CoreMIDI SysEx output\n";
+            return 1;
+#endif
+        }
         if (argc == 4 && command == "--compare")
             return compare(argv[2], argv[3]);
         if (argc == 5 && command == "--extract") {
@@ -837,6 +902,8 @@ int main(int argc, char** argv) {
                  "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n"
                  "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
                  "       pulp-sysex-inspect --archive-list <directory>\n"
-                 "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n";
+                 "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n"
+                 "       pulp-sysex-inspect --microkorg-backup <edit|bank> <input-id> <output-id> <channel> <dump.syx> [timeout-ms]\n"
+                 "       pulp-sysex-inspect --microkorg-restore <edit|bank> <input-id> <output-id> <channel> <dump.syx> <confirmation> [timeout-ms]\n";
     return 2;
 }
