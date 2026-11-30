@@ -124,8 +124,10 @@ exchange and defaults to 45 seconds to allow a full bank at MIDI wire speed.
 Ctrl-C stops further commands and aborts local publication. Data already
 queued to CoreMIDI may still reach the device.
 
-The automated fixtures cover both payload-only and wire-framed replies.
-Physical microKORG interoperability still needs qualification.
+The automated fixtures cover both payload-only and wire-framed replies. The
+macOS suite also completes both round trips through native virtual CoreMIDI
+endpoints using the installed SDK. Physical microKORG interoperability still
+needs qualification.
 
 ## Save one message from a MIDI input
 

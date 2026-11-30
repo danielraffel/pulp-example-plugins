@@ -40,4 +40,16 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_inspector.py"
             "$<TARGET_FILE:pulp-sysex-inspect>" ${capture_fixtures})
     set_tests_properties(sysex-dump-inspector PROPERTIES LABELS "examples;installed-sdk;midi")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_executable(pulp-sysex-coremidi-peer test_microkorg_coremidi.cpp)
+        target_compile_features(pulp-sysex-coremidi-peer PRIVATE cxx_std_20)
+        target_compile_options(pulp-sysex-coremidi-peer PRIVATE -fblocks)
+        target_link_libraries(pulp-sysex-coremidi-peer PRIVATE
+            "-framework CoreMIDI" "-framework CoreFoundation")
+        add_test(NAME sysex-microkorg-virtual-coremidi
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_microkorg_coremidi.py"
+                "$<TARGET_FILE:pulp-sysex-inspect>" "$<TARGET_FILE:pulp-sysex-coremidi-peer>")
+        set_tests_properties(sysex-microkorg-virtual-coremidi PROPERTIES
+            LABELS "examples;installed-sdk;midi;virtual-coremidi" TIMEOUT 120)
+    endif()
 endif()
