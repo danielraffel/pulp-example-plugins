@@ -3,13 +3,15 @@
 // MIDI Transpose — shift incoming note pitches by a semitone offset.
 //
 // A minimal MIDI effect: it reads note-on/note-off messages from the
-// input, adds a transpose offset (in semitones, clamped to the 0..127 note
-// range) and emits them on the output; every other message (CC, pitch bend,
-// program change, SysEx) passes through unchanged. There is no creative DSP
+// input, shifts each attack by the configured offset, and releases the pitch
+// it originally emitted. Attacks that would leave the MIDI pitch range are
+// dropped with their matching releases. CC, pitch bend, program change and
+// SysEx pass through unchanged. There is no creative DSP
 // here — it is a transparent demonstration of Pulp's MIDI-effect contract
 // (accepts_midi / produces_midi, the midi_in -> midi_out path in process()).
 
 #include <pulp/format/processor.hpp>
+#include <pulp/midi/held_pitch_transpose.hpp>
 // Headless WASM DSP builds curate out core/view (canvas/Skia/text-shaping), so
 // every editor reference below is gated on PULP_HEADLESS.
 #if !PULP_HEADLESS
@@ -74,12 +76,17 @@ public:
     }
 
     void prepare(const format::PrepareContext&) override {}
+    void release() override { transpose_.reset(); }
+    void on_panic(format::PanicMode) override {
+        // The host emits panic releases from its outgoing-note tracker.
+        transpose_.reset();
+    }
 
     void process(audio::BufferView<float>& output,
                  const audio::BufferView<const float>& input,
                  midi::MidiBuffer& midi_in,
                  midi::MidiBuffer& midi_out,
-                 const format::ProcessContext&) override {
+                 const format::ProcessContext& context) override {
         // Pure MIDI effect: pass audio through untouched (if any bus exists).
         for (std::size_t ch = 0;
              ch < output.num_channels() && ch < input.num_channels(); ++ch) {
@@ -92,27 +99,9 @@ public:
         const int offset = static_cast<int>(state().get_value(kSemitones))
                          + 12 * static_cast<int>(state().get_value(kOctave));
 
-        for (const auto& ev : midi_in) {
-            if ((ev.is_note_on() || ev.is_note_off()) && offset != 0) {
-                const int shifted = static_cast<int>(ev.note()) + offset;
-                if (shifted < 0 || shifted > 127) {
-                    // Transposed out of range — drop the note rather than wrap.
-                    continue;
-                }
-                auto shifted_ev =
-                    ev.is_note_on()
-                        ? midi::MidiEvent::note_on(ev.channel(),
-                                                   static_cast<uint8_t>(shifted),
-                                                   ev.velocity())
-                        : midi::MidiEvent::note_off(ev.channel(),
-                                                    static_cast<uint8_t>(shifted),
-                                                    ev.velocity());
-                shifted_ev.sample_offset = ev.sample_offset;
-                midi_out.add(shifted_ev);
-            } else {
-                midi_out.add(ev);
-            }
-        }
+        if (context.reset_requested)
+            transpose_.queue_releases();
+        transpose_.process(midi_in, midi_out, offset);
 
         // SysEx and other sidecar payloads pass through verbatim.
         for (const auto& sx : midi_in.sysex()) {
@@ -122,6 +111,7 @@ public:
     }
 
 private:
+    midi::HeldPitchTranspose<> transpose_;
 };
 
 inline std::unique_ptr<format::Processor> create_midi_transpose() {
