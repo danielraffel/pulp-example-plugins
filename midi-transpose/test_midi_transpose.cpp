@@ -91,3 +91,28 @@ TEST_CASE("MidiTranspose passes CC and pitch bend through unchanged",
     auto out = run(host, in);
     REQUIRE(v::check_midi_events_equal(in, out).ok);
 }
+
+TEST_CASE("MidiTranspose releases the held pitch after automation", "[midi-transpose]") {
+    format::HeadlessHost host(create_midi_transpose);
+    host.prepare(48000.0, 64);
+    host.state().set_value(kSemitones, 7.0f);
+
+    midi::MidiBuffer attack;
+    attack.add(midi::MidiEvent::note_on(2, 60, 101));
+    const auto sounded = run(host, attack);
+    REQUIRE(sounded.size() == 1);
+    REQUIRE(int(sounded[0].note()) == 67);
+
+    host.state().set_value(kSemitones, 12.0f);
+    midi::MidiBuffer release;
+    auto off = midi::MidiEvent::note_off(2, 60, 17);
+    off.sample_offset = 23;
+    release.add(off);
+    const auto released = run(host, release);
+    REQUIRE(released.size() == 1);
+    CHECK(released[0].is_note_off());
+    CHECK(released[0].channel() == 2);
+    CHECK(released[0].velocity() == 17);
+    CHECK(released[0].sample_offset == 23);
+    CHECK(int(released[0].note()) == int(sounded[0].note()));
+}
