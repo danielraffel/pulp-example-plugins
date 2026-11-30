@@ -99,8 +99,10 @@ notes 1, 2, and 5.
 
 Use the original 2002 microKORG over a wired macOS CoreMIDI input and output.
 Find the two IDs with `pulp-sysex-inspect --list-midi-ports`, enable SysEx on the device,
-and use its global MIDI channel. These commands expect a dedicated connection
-with other SysEx traffic stopped.
+and use its global MIDI channel. Use a dedicated connection with no other
+SysEx sender and let any previous dump finish before starting. The microKORG
+protocol has no transaction IDs. Reply matching assumes a single request in
+flight between the selected ports.
 
 ```sh
 pulp-sysex-inspect --microkorg-backup edit "$input_id" "$output_id" 1 captures/edit.syx
@@ -115,8 +117,11 @@ The source dump's channel is rewritten to the explicitly selected channel.
 Program-write, global-data, and all-data messages fall outside these commands.
 
 Restore first requests the selected dump type from the device to check the
-route. It then sends the validated dump, waits for a data-load acknowledgement,
-and requests the dump again. Backend queue admission, device acknowledgement,
+route. If the bytes already match, the command reports that result and skips
+the write. Otherwise it sends the validated dump, waits for a data-load
+acknowledgement, and requests the dump again. A repeated preflight dump cannot
+verify a changed load. Unexpected matching replies detected between commands
+abort the session. Backend queue admission, device acknowledgement,
 and byte-for-byte readback have separate results. Failed readback leaves the
 load unverified. The tool sends one command at a time with at least 100 ms
 between a response and the next command. The optional timeout is per

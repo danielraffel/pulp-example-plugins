@@ -43,10 +43,13 @@ def test_transfer(binary, fixture, directory):
                 assert "acknowledged the load" in result.stderr, result
                 invoke(binary, "--microkorg-backup", *args, output)
                 assert output.read_bytes() == expected, kind
+                unchanged = invoke(binary, "--microkorg-restore", *args, backup, confirm)
+                assert unchanged.stdout == "microKORG already matches; no restore sent\n", unchanged
+                assert not unchanged.stderr, unchanged
             peer.stdin.write("quit\n")
             peer.stdin.flush()
             remaining, errors = peer.communicate(timeout=5)
-            assert peer.returncode == 0 and remaining.strip() == "8 2", (remaining, errors)
+            assert peer.returncode == 0 and remaining.strip() == "10 2", (remaining, errors)
         finally:
             if peer.poll() is None:
                 peer.kill()

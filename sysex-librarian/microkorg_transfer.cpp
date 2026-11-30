@@ -20,25 +20,20 @@ struct Reply {
     enum class State { waiting, copying, ready, lost, closed };
     static_assert(std::atomic<State>::is_always_lock_free);
 
-    void receive(Response wire, const Transfer& transfer) {
-        const auto body = transfer.payload_only ? wire :
-            (has_header(wire) ? wire.subspan(1, wire.size() - 2) : Response{});
-        if (body.size() < 4 || body[0] != 0x42 || body[1] != (0x30 | transfer.channel) ||
-            body[2] != 0x58)
-            return;
+    bool receive(Response body, bool complete) {
         const auto function = body[3];
         if (function != expected && function != kLoadError && function != kFormatError)
-            return;
+            return false;
 
         auto prior = State::waiting;
         if (!state.compare_exchange_strong(prior, State::copying, std::memory_order_relaxed)) {
             if (prior == State::copying)
                 state.compare_exchange_strong(prior, State::lost, std::memory_order_release);
-            return;
+            return false;
         }
 
         received = Clock::now();
-        if ((!transfer.payload_only && wire.back() != 0xF7) || body.size() > frame.size() - 2) {
+        if (!complete || body.size() > frame.size() - 2) {
             size = 0;
         } else {
             frame[0] = 0xF0;
@@ -48,7 +43,7 @@ struct Reply {
         }
 
         prior = State::copying;
-        state.compare_exchange_strong(prior, State::ready, std::memory_order_release);
+        return state.compare_exchange_strong(prior, State::ready, std::memory_order_release);
     }
 
     std::atomic<State> state{State::waiting};
@@ -61,9 +56,26 @@ struct Reply {
 struct Receiver {
     explicit Receiver(const Transfer& selection) : transfer(selection) {}
 
+    void receive(Response wire) {
+        const auto body = transfer.payload_only ? wire :
+            (has_header(wire) ? wire.subspan(1, wire.size() - 2) : Response{});
+        if (body.size() < 4 || body[0] != 0x42 || body[1] != (0x30 | transfer.channel) ||
+            body[2] != 0x58)
+            return;
+        const auto function = body[3];
+        if (function != edit.dump && function != bank.dump && function != kAccepted &&
+            function != kLoadError && function != kFormatError)
+            return;
+
+        auto* active = current.load(std::memory_order_acquire);
+        if (!active || !active->receive(body, transfer.payload_only || wire.back() == 0xF7))
+            unexpected.store(true, std::memory_order_release);
+    }
+
     const Transfer transfer;
     std::array<Reply, 3> slots;
     std::atomic<Reply*> current{nullptr};
+    std::atomic<bool> unexpected{false};
 };
 
 bool exactly_one_online(const std::vector<pulp::midi::MidiPortInfo>& ports, std::string_view id) {
@@ -102,8 +114,7 @@ class Session {
             return false;
         input_->set_sysex_callback([receiver = receiver_](const std::vector<std::uint8_t>& bytes,
                                                          double) {
-            if (auto* active = receiver->current.load(std::memory_order_acquire))
-                active->receive(bytes, receiver->transfer);
+            receiver->receive(bytes);
         });
         if (!input_->open(std::string(config.input_id), {}) ||
             !output_->open(std::string(config.output_id))) {
@@ -115,14 +126,12 @@ class Session {
 
     std::optional<Response> exchange(Response outbound, std::uint8_t expected, bool write) {
         while (Clock::now() < next_send_) {
-            if (cancelled_.load(std::memory_order_relaxed))
+            if (cancelled_.load(std::memory_order_relaxed) || unexpected_reply())
                 break;
             std::this_thread::sleep_until(std::min(next_send_, Clock::now() + 5ms));
         }
-        if (cancelled_.load(std::memory_order_relaxed)) {
-            std::cerr << "microKORG transfer cancelled\n";
+        if (interrupted())
             return std::nullopt;
-        }
         if (!input_->is_open() || !output_->is_open()) {
             std::cerr << "selected MIDI port disconnected\n";
             return std::nullopt;
@@ -131,9 +140,8 @@ class Session {
         reply.expected = expected;
         const auto deadline = Clock::now() + receiver_->transfer.timeout;
         receiver_->current.store(&reply, std::memory_order_release);
-        if (cancelled_.load(std::memory_order_relaxed)) {
+        if (interrupted()) {
             seal(reply);
-            std::cerr << "microKORG transfer cancelled\n";
             return std::nullopt;
         }
         if (!output_->send_sysex(outbound)) {
@@ -144,7 +152,8 @@ class Session {
         if (write)
             std::cerr << "restore queued by MIDI backend; waiting for device acknowledgement\n";
 
-        while (!cancelled_.load(std::memory_order_relaxed) && Clock::now() < deadline) {
+        while (!cancelled_.load(std::memory_order_relaxed) && !unexpected_reply() &&
+               Clock::now() < deadline) {
             const auto state = reply.state.load(std::memory_order_relaxed);
             if (state == Reply::State::ready || state == Reply::State::lost)
                 break;
@@ -154,14 +163,12 @@ class Session {
         }
 
         const auto result = seal(reply);
-        if (cancelled_.load(std::memory_order_relaxed)) {
-            std::cerr << "microKORG transfer cancelled\n";
-            return std::nullopt;
-        }
         if (result == Reply::State::lost) {
             std::cerr << "concurrent microKORG replies invalidated the transfer\n";
             return std::nullopt;
         }
+        if (interrupted())
+            return std::nullopt;
         if (result != Reply::State::ready || reply.received >= deadline) {
             std::cerr << (!input_->is_open() || !output_->is_open() ?
                               "selected MIDI port disconnected\n" : "timed out waiting for microKORG reply\n");
@@ -187,6 +194,22 @@ class Session {
     }
 
   private:
+    bool unexpected_reply() const {
+        return receiver_->unexpected.load(std::memory_order_acquire);
+    }
+
+    bool interrupted() const {
+        if (cancelled_.load(std::memory_order_relaxed)) {
+            std::cerr << "microKORG transfer cancelled\n";
+            return true;
+        }
+        if (unexpected_reply()) {
+            std::cerr << "unexpected microKORG reply invalidated the transfer\n";
+            return true;
+        }
+        return false;
+    }
+
     Reply::State seal(Reply& reply) {
         receiver_->current.store(nullptr, std::memory_order_release);
         return reply.state.exchange(Reply::State::closed, std::memory_order_acquire);
@@ -226,8 +249,13 @@ int restore(const Transfer& transfer, std::vector<std::uint8_t> frame,
     if (!session.open())
         return 1;
     const auto request = dump_request(transfer.profile, transfer.channel);
-    if (!session.exchange(request, transfer.profile.dump, false))
+    const auto before = session.exchange(request, transfer.profile.dump, false);
+    if (!before)
         return 1;
+    if (std::ranges::equal(*before, frame)) {
+        std::cout << "microKORG already matches; no restore sent\n";
+        return std::cout.flush() ? 0 : 1;
+    }
     if (!session.exchange(frame, kAccepted, true))
         return 1;
     std::cerr << "microKORG acknowledged the load; requesting readback\n";

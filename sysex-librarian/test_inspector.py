@@ -624,6 +624,8 @@ def check_microkorg_transfer(binary, directory):
         expect(run(binary, "--microkorg-backup", kind, "mk-input", "mk-good", 5, dump, 1000),
                1, error=PUBLISH_ERROR)
         assert dump.read_bytes() == expected
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-good", 5, dump, confirm, 1000),
+               0, output="microKORG already matches; no restore sent\n")
         dump.write_bytes(expected[:2] + bytes([0x31]) + expected[3:6] + bytes([0x32]) + expected[7:])
         expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-good", 5, dump, confirm, 1000),
                0, output="microKORG verified by readback\n", error=queued + acknowledged)
@@ -631,6 +633,12 @@ def check_microkorg_transfer(binary, directory):
                2, error="confirm the selected microKORG restore destination explicitly\n")
         expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-cancel-before-submit",
                    5, dump, confirm, 1000), 1, error="microKORG transfer cancelled\n")
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-unsolicited",
+                   5, dump, confirm, 1000), 1,
+               error="unexpected microKORG reply invalidated the transfer\n")
+        expect(run(binary, "--microkorg-restore", kind, "mk-input", "mk-stale-readback",
+                   5, dump, confirm, 1000), 1,
+               error=queued + acknowledged + "microKORG readback differs from the submitted dump\n")
         dump.unlink()
 
     for output, error in (

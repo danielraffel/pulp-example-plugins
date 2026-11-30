@@ -134,6 +134,9 @@ class FixtureOutput final : public MidiOutput {
         if (mode_ == "mk-cancel-before-submit" && calls_ == 1 &&
             std::chrono::steady_clock::now() - last_ >= std::chrono::milliseconds(95))
             std::raise(SIGINT);
+        if (mode_ == "mk-unsolicited" && calls_ == 1 &&
+            std::chrono::steady_clock::now() - last_ >= std::chrono::milliseconds(95))
+            peer_.receive(delivery(stored_), 0);
         return open_;
     }
     void send(const MidiEvent&) override { std::abort(); }
@@ -166,7 +169,7 @@ class FixtureOutput final : public MidiOutput {
                 stored_.resize(4 + (bank ? 37157 : 291));
                 stored_[5] = 0x11;
             }
-            auto reply = stored_;
+            auto reply = mode_ == "mk-stale-readback" && calls_ == 3 ? previous_ : stored_;
             if (mode_ == "mk-different" && calls_ == 3)
                 reply[5] ^= 1;
             peer_.receive(delivery(std::move(reply)), 0);
@@ -175,7 +178,7 @@ class FixtureOutput final : public MidiOutput {
         if (calls_ != 2 || (frame[4] != 0x40 && frame[4] != 0x4C) ||
             frame.size() != (frame[4] == 0x40 ? 297u : 37163u) || frame[4] != stored_[3])
             std::abort();
-        if (mode_ == "mk-cancel-before-submit")
+        if (mode_ == "mk-cancel-before-submit" || mode_ == "mk-unsolicited")
             std::abort();
         if (mode_ == "mk-cancel") {
             std::raise(SIGINT);
@@ -193,6 +196,8 @@ class FixtureOutput final : public MidiOutput {
             peer_.receive(delivery({0x42, 0x34, 0x58, 0x23, 0x01}), 0);
             return true;
         }
+        if (mode_ == "mk-stale-readback")
+            previous_ = stored_;
         stored_.assign(frame.begin() + 1, frame.end() - 1);
         peer_.receive(delivery({0x42, 0x34, 0x58, 0x23}), 0);
         return true;
@@ -205,6 +210,7 @@ class FixtureOutput final : public MidiOutput {
     unsigned calls_ = 0;
     std::chrono::steady_clock::time_point last_{};
     std::vector<std::uint8_t> stored_;
+    std::vector<std::uint8_t> previous_;
 };
 
 class FixtureSystem final : public MidiSystem {
@@ -233,7 +239,8 @@ class FixtureSystem final : public MidiSystem {
         for (const auto* id : {"mk-good", "mk-refuse", "mk-disconnect", "mk-wrong-channel",
                                "mk-different", "mk-cancel", "mk-cancel-before-submit",
                                "mk-write-ack", "mk-error",
-                               "mk-malformed-ack", "duplicate", "duplicate", "0"}) {
+                               "mk-malformed-ack", "mk-unsolicited", "mk-stale-readback",
+                               "duplicate", "duplicate", "0"}) {
             MidiPortInfo port;
             port.id = id;
             ports.push_back(std::move(port));
