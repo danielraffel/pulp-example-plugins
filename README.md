@@ -53,6 +53,15 @@ column; either link opens that plugin's "click to start" page.
 
 [^gui-zoo]: gui-zoo has no web demo. It is a `Processor` whose only content is `create_view()`, and `create_view()` hard-returns `nullptr` in every WASM build (`core/format/src/wasm/headless_defaults.cpp`) — with no DSP and no reachable UI on this path there is nothing to run in the browser.
 
+## Standalone SysEx librarian
+
+The [SysEx librarian](sysex-librarian/README.md) is a separate command-line
+example with its own SDK build and install instructions. It inspects, compares,
+extracts, captures, and archives dumps. The macOS CoreMIDI workflow supports
+edit-buffer and program-bank backup and verified readback for the original
+microKORG. Virtual endpoints exercise both workflows. Physical hardware
+qualification is pending.
+
 ## Install the macOS package
 
 Prebuilt macOS installers are published on the
