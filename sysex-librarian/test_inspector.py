@@ -17,6 +17,9 @@ USAGE = (
     "       pulp-sysex-inspect --extract <dump.syx> <frame> <output.syx>\n"
     "       pulp-sysex-inspect --capture <input-id> <output.syx> [timeout-ms]\n"
     "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n"
+    "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
+    "       pulp-sysex-inspect --archive-list <directory>\n"
+    "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n"
 )
 PUBLISH_ERROR = "could not publish the extracted frame without replacing the destination\n"
 FILESYSTEM_ERROR = "extraction requires a supported local destination filesystem\n"
@@ -544,6 +547,59 @@ def check_capture(binary, directory, framing):
         raise AssertionError("capture left files after a failed write with closed stderr")
 
 
+def check_archive(binary, directory):
+    archive = directory / "archive"
+    archive.mkdir()
+    first = directory / "first.syx"
+    second = directory / "second.syx"
+    first.write_bytes(bytes.fromhex("f0 7d 01 f7 f0 7d 02 f7"))
+    second.write_bytes(bytes.fromhex("f0 7d 03 f7"))
+    expect(run(binary, "--archive-list", archive), 0, output="entry\tbytes\n")
+    for name in ("../escape.syx", "nested/entry.syx", ".hidden.syx", "tabs\t.syx", "wrong.bin"):
+        expect(run(binary, "--archive-import", first, archive, name), 2,
+               error="archive entry must be a plain .syx filename\n")
+    if os.name == "nt":
+        return
+    expect(run(binary, "--archive-import", first, archive, "Zoo-2.syx"), 0)
+    expect(run(binary, "--archive-import", second, archive, "Alpha.syx"), 0)
+    expect(run(binary, "--archive-import", second, archive, "Zoo-2.syx"), 1, error=PUBLISH_ERROR)
+    invalid = directory / "invalid.syx"
+    invalid.write_bytes(bytes.fromhex("f0 7d"))
+    expect(run(binary, "--archive-import", invalid, archive, "bad.syx"), 1,
+           error="offset 2: unexpected end of file inside SysEx frame\n")
+    assert set(p.name for p in archive.iterdir()) == {"Alpha.syx", "Zoo-2.syx"}
+    assert (archive / "Zoo-2.syx").read_bytes() == first.read_bytes()
+    (archive / "link.syx").symlink_to(first)
+    (archive / "subdirectory.syx").mkdir()
+    (archive / "notes.txt").write_text("notes")
+    expect(run(binary, "--archive-list", archive), 0,
+           output="entry\tbytes\nAlpha.syx\t4\nZoo-2.syx\t8\n")
+
+
+def check_microkorg(binary, directory):
+    dump = directory / "microkorg.syx"
+    edit = bytes.fromhex("f0 42 3f 58 40") + bytes(291) + bytes.fromhex("f7")
+    bank = bytes.fromhex("f0 42 30 58 4c") + bytes(37157) + bytes.fromhex("f7")
+    for kind, frame, channel in (("edit", edit, 16), ("bank", bank, 1)):
+        dump.write_bytes(frame)
+        expect(run(binary, "--microkorg-verify", kind, dump), 0,
+               output=f"microKORG\t{kind}\tchannel\t{channel}\tbytes\t{len(frame)}\n")
+        too_short = frame[:-2] + frame[-1:]
+        wrong_model = frame[:3] + bytes([0x59]) + frame[4:]
+        all_data = frame[:4] + bytes([0x50]) + frame[5:]
+        last_bitmap = len(frame) - (4 if kind == "edit" else 6)
+        padding = frame[:last_bitmap] + bytes([0x40]) + frame[last_bitmap + 1:]
+        for invalid in (too_short, wrong_model, all_data, padding, frame + frame):
+            dump.write_bytes(invalid)
+            expect(run(binary, "--microkorg-verify", kind, dump), 1,
+                   error=f"dump does not match the original microKORG {kind} format\n")
+    dump.write_bytes(bank)
+    expect(run(binary, "--microkorg-verify", "edit", dump), 1,
+           error="dump does not match the original microKORG edit format\n")
+    expect(run(binary, "--microkorg-verify", "everything", dump), 2,
+           error="microKORG dump kind must be edit or bank\n")
+
+
 def extraction_test_root():
     extraction_root = os.environ.get("PULP_SYSEX_TEST_DIR") or None
     # Container temp directories may use overlayfs. Prefer tmpfs for extraction.
@@ -560,7 +616,9 @@ if __name__ == "__main__":
         extract_path = Path(extract_directory)
         check(binary, path)
         check_compare(binary, path)
+        check_microkorg(binary, path)
         check_extract(binary, extract_path)
+        check_archive(binary, extract_path)
         for framing, fixture in zip(("payload", "framed"), sys.argv[2:]):
             with tempfile.TemporaryDirectory(dir=extract_path) as capture_directory:
                 check_capture(str(Path(fixture).resolve()), Path(capture_directory), framing)

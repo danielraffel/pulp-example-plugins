@@ -28,6 +28,22 @@ preserved. The capture validates transport framing. Device-specific backup
 completeness still needs a profile that can check the expected message types,
 addresses, and checksums.
 
+## Keep a capture archive
+
+```sh
+mkdir -m 700 captures
+pulp-sysex-inspect --archive-import backup.syx captures microkorg-edit-01.syx
+pulp-sysex-inspect --archive-list captures
+pulp-sysex-inspect captures/microkorg-edit-01.syx
+```
+
+Use a private existing directory. Capture can also write directly to that
+directory. Import validates the entire file and preserves its original bytes.
+Each archive entry is an ordinary `.syx` file with a plain ASCII name.
+Listing reports names and byte sizes in order and skips symlinks,
+subdirectories, and non-entry names. It scans at most 4,096 directory entries.
+Use inspection or comparison to check the contents of an entry.
+
 ## Inspect a raw SysEx dump
 
 Use this installed SDK example to identify the messages in a backup or check a
@@ -37,7 +53,7 @@ file reports the first byte beyond the file limit before framing is checked. It 
 a MIDI endpoint or write to the input file.
 
 ```sh
-cmake -S examples/sysex-dump-inspector -B build/sysex-inspector -G Ninja \
+cmake -S sysex-librarian -B build/sysex-inspector -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/pulp-sdk
 cmake --build build/sysex-inspector
 build/sysex-inspector/pulp-sysex-inspect backup.syx
@@ -61,6 +77,23 @@ build just the inspector.
 Apps can call `pulp::midi::SysexDumpView::parse` on bytes they already own.
 A successful view visits complete frame spans in file order and preserves
 exact bytes. Keep the original bytes alive and unchanged while using the view.
+
+## Verify an original microKORG dump
+
+```sh
+pulp-sysex-inspect --microkorg-verify edit captures/microkorg-edit-01.syx
+pulp-sysex-inspect --microkorg-verify bank captures/microkorg-bank-01.syx
+```
+
+This checks the original 2002 Korg microKORG's manufacturer, model, dump
+type, length, and packing. The edit-buffer dump is 297 bytes. The
+internal-memory dump is 37,163 bytes and contains all 128 programs.
+Korg also defines an all-data dump carrying global settings, which this
+validator rejects. A program bank therefore describes a different destination
+from the edit buffer. The validation command reads the file offline.
+See Korg's MIDI implementation for functions 0x40 and 0x4C and packing
+notes 1, 2, and 5.
+[Korg MIDI implementation](https://www.korg.com/us/support/download/manual/0/104/2700/)
 
 ## Save one message from a MIDI input
 

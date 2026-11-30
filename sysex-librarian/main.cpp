@@ -1,6 +1,8 @@
 #include <pulp/midi/device.hpp>
 #include <pulp/midi/sysex_dump.hpp>
 
+#include "microkorg.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,6 +24,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -503,6 +506,66 @@ int extract(const char* input_path, std::size_t ordinal, const char* destination
     return write_frame(destination, selected);
 }
 
+bool valid_archive_name(std::string_view name) {
+    if (name.size() < 5 || name.size() > 100 || !name.ends_with(".syx") ||
+        name.front() == '.')
+        return false;
+    return std::ranges::all_of(name, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+    });
+}
+
+int archive_import(const char* input, const fs::path& directory, std::string_view name) {
+    if (!valid_archive_name(name)) {
+        std::cerr << "archive entry must be a plain .syx filename\n";
+        return 2;
+    }
+    std::vector<std::uint8_t> bytes;
+    if (!load_dump(input, {}, bytes))
+        return 1;
+    return write_frame(directory / name, bytes);
+}
+
+int archive_list(const fs::path& directory) {
+    constexpr std::size_t max_entries = 4096;
+    std::vector<std::pair<std::string, std::uintmax_t>> entries;
+    std::size_t visited = 0;
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        if (++visited > max_entries) {
+            std::cerr << "archive directory exceeds the entry limit\n";
+            return 1;
+        }
+        const auto utf8 = entry.path().filename().u8string();
+        const std::string name(utf8.begin(), utf8.end());
+        if (valid_archive_name(name) && fs::is_regular_file(entry.symlink_status()))
+            entries.emplace_back(name, entry.file_size());
+    }
+    std::ranges::sort(entries);
+    std::cout << "entry\tbytes\n";
+    for (const auto& [name, size] : entries)
+        std::cout << name << '\t' << size << '\n';
+    return finish_report() ? 0 : 1;
+}
+
+int verify_microkorg(std::string_view kind, const char* input) {
+    const auto profile = librarian::microkorg::profile(kind);
+    if (!profile) {
+        std::cerr << "microKORG dump kind must be edit or bank\n";
+        return 2;
+    }
+    std::vector<std::uint8_t> bytes;
+    if (!load_dump(input, {}, bytes))
+        return 1;
+    if (!librarian::microkorg::valid_dump(bytes, *profile)) {
+        std::cerr << "dump does not match the original microKORG " << kind << " format\n";
+        return 1;
+    }
+    std::cout << "microKORG\t" << kind << "\tchannel\t" << (bytes[2] & 0x0F) + 1
+              << "\tbytes\t" << bytes.size() << '\n';
+    return finish_report() ? 0 : 1;
+}
+
 #ifndef _WIN32
 
 // ALSA delivers wire frames, including BLE delivery through its port registry.
@@ -690,7 +753,9 @@ int main(int argc, char** argv) {
     try {
         const auto command = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
 #ifndef _WIN32
-        if (command == "--extract" || command == "--capture" || command == "--capture-batch") {
+        if (command == "--extract" || command == "--capture" || command == "--capture-batch" ||
+            command == "--archive-import" || command == "--archive-list" ||
+            command == "--microkorg-verify") {
             // Diagnostics and failed writes must return through normal cleanup.
             if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR)
                 return 1;
@@ -704,8 +769,15 @@ int main(int argc, char** argv) {
 #endif
         const bool batch = command == "--capture-batch";
         if (argc == 2 && command != "--compare" && command != "--extract" &&
-            command != "--capture" && !batch)
+            command != "--capture" && !batch && command != "--archive-list" &&
+            command != "--archive-import" && command != "--microkorg-verify")
             return inspect(argv[1]);
+        if (argc == 3 && command == "--archive-list")
+            return archive_list(argv[2]);
+        if (argc == 5 && command == "--archive-import")
+            return archive_import(argv[2], argv[3], argv[4]);
+        if (argc == 4 && command == "--microkorg-verify")
+            return verify_microkorg(argv[2], argv[3]);
         if (argc == 4 && command == "--compare")
             return compare(argv[2], argv[3]);
         if (argc == 5 && command == "--extract") {
@@ -762,6 +834,9 @@ int main(int argc, char** argv) {
                  "       pulp-sysex-inspect --compare <left.syx> <right.syx>\n"
                  "       pulp-sysex-inspect --extract <dump.syx> <frame> <output.syx>\n"
                  "       pulp-sysex-inspect --capture <input-id> <output.syx> [timeout-ms]\n"
-                 "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n";
+                 "       pulp-sysex-inspect --capture-batch <input-id> <output.syx> <frames> [timeout-ms]\n"
+                 "       pulp-sysex-inspect --archive-import <dump.syx> <directory> <entry.syx>\n"
+                 "       pulp-sysex-inspect --archive-list <directory>\n"
+                 "       pulp-sysex-inspect --microkorg-verify <edit|bank> <dump.syx>\n";
     return 2;
 }
