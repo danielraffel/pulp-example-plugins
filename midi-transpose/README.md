@@ -5,6 +5,10 @@ offset; everything else (CC, pitch bend, program change, SysEx) passes through
 unchanged. Notes that would transpose outside the 0–127 range are dropped rather
 than wrapped.
 
+Changing either shift control affects new notes. Releasing a held note sends
+the pitch that sounded at its attack. The headless test exercises this across
+two processing blocks.
+
 ## What it validates (Pulp SDK contract)
 
 - The MIDI-effect descriptor (`PluginCategory::MidiEffect`, `accepts_midi` +

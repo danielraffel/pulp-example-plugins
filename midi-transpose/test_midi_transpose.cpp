@@ -5,6 +5,8 @@
 #include <pulp/format/headless.hpp>
 #include <pulp/format/validation_assertions.hpp>
 
+#include <algorithm>
+
 using namespace pulp;
 using pulp::examples::classic::create_midi_transpose;
 using pulp::examples::classic::kSemitones;
@@ -115,4 +117,32 @@ TEST_CASE("MidiTranspose releases the held pitch after automation", "[midi-trans
     CHECK(released[0].velocity() == 17);
     CHECK(released[0].sample_offset == 23);
     CHECK(int(released[0].note()) == int(sounded[0].note()));
+}
+
+TEST_CASE("MidiTranspose retires pre-panic pitch ownership", "[midi-transpose]") {
+    format::HeadlessHost host(create_midi_transpose);
+    host.prepare(48000.0, 64);
+    host.state().set_value(kSemitones, 7.0f);
+    midi::MidiBuffer attack;
+    attack.add(midi::MidiEvent::note_on(2, 60, 101));
+    const auto sounded = run(host, attack);
+    REQUIRE(sounded.size() == 1);
+    REQUIRE(sounded[0].note() == 67);
+
+    REQUIRE(host.processor() != nullptr);
+    host.processor()->request_panic();
+    const auto panic = run(host, {});
+    REQUIRE(std::ranges::any_of(panic, [](const midi::MidiEvent& e) {
+        return e.is_note_off() && e.channel() == 2 && e.note() == 67;
+    }));
+
+    host.state().set_value(kSemitones, 12.0f);
+    const auto fresh = run(host, attack);
+    REQUIRE(fresh.size() == 1);
+    REQUIRE(fresh[0].note() == 72);
+    midi::MidiBuffer release;
+    release.add(midi::MidiEvent::note_off(2, 60, 17));
+    const auto released = run(host, release);
+    REQUIRE(released.size() == 1);
+    CHECK(released[0].note() == 72);
 }
